@@ -1,0 +1,72 @@
+name: ForceBand EMG2Force reproduction (official code, CPU runner)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reproduce:
+    name: E1 validation re-run + E2 zero-shot demo_val (official code & weights)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout this CI repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Clone official ForceBand repository (code + LFS weights + data)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq git-lfs
+          git lfs install --skip-repo
+          git clone --depth 1 https://github.com/Bottle101/ForceBand.git forceband
+          echo "official repo commit: $(git -C forceband rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "--- files pulled via Git LFS ---"
+          ls -la forceband/checkpoints forceband/data/val forceband/data/splits
+          du -sh forceband/checkpoints/*.ckpt forceband/data
+
+      - name: Install CPU PyTorch and official dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install timm==1.0.32 pytorch-lightning==2.6.6 h5py numpy scipy matplotlib opencv-python-headless tqdm
+          python -c "import torch, timm, pytorch_lightning as pl; print('torch', torch.__version__, 'cuda', torch.cuda.is_available(), '| timm', timm.__version__, '| pl', pl.__version__)"
+
+      - name: "E1: validation split re-run (teacher-forced, released checkpoint)"
+        working-directory: forceband
+        run: |
+          time python scripts/evaluate.py --out ../results/eval_val --num-workers 0
+
+      - name: "E2: held-out demo split, zero-shot (demo_val.txt, 58 sessions)"
+        working-directory: forceband
+        run: |
+          time python scripts/evaluate.py --split demo_val.txt --out ../results/eval_demo_zeroshot --num-workers 0
+
+      - name: Compare re-run metrics with official reference
+        run: |
+          python verify_reference.py | tee summary.md
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload metrics and figures
+        uses: actions/upload-artifact@v4
+        with:
+          name: forceband-cpu-eval-results
+          path: |
+            results/eval_val/teacher_forced/overall_metrics.csv
+            results/eval_val/teacher_forced/per_session_metrics.csv
+            results/eval_val/teacher_forced/scatter.png
+            results/eval_val/teacher_forced/pred_vs_gt.png
+            results/eval_demo_zeroshot/teacher_forced/overall_metrics.csv
+            results/eval_demo_zeroshot/teacher_forced/per_session_metrics.csv
+            results/eval_demo_zeroshot/teacher_forced/scatter.png
+            results/eval_demo_zeroshot/teacher_forced/pred_vs_gt.png
+            summary.md
